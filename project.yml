@@ -1,0 +1,46 @@
+name: OrgoDuo
+options:
+  bundleIdPrefix: com.nickvasilescu
+  deploymentTarget:
+    iOS: "27.1"
+packages:
+  OrgoKit:
+    path: OrgoKit
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  OrgoDuo:
+    type: application
+    platform: iOS
+    sources: [App]
+    dependencies:
+      - package: OrgoKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.nickvasilescu.orgoduo
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: NO
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Orgo Duo
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        CADisableMinimumFrameDurationOnPhone: true
+        ITSAppUsesNonExemptEncryption: false
+schemes:
+  OrgoDuo:
+    build:
+      targets: {OrgoDuo: all}

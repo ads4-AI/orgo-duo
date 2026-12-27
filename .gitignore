@@ -1,0 +1,15 @@
+.build/
+DerivedData/
+*.xcodeproj
+.DS_Store
+xcuserdata/
+
+# Yours, never the repo's
+local.env
+.env*
+*.key
+*.p8
+*.p12
+*.cer
+*.mobileprovision
+*.ipa
