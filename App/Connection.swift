@@ -136,8 +136,12 @@ final class Connection {
                 } else if let direct {
                     state = .working(failures == 0 ? "Connecting to \(direct.host)…" : "Reconnecting…")
                     let transport = try await TCPTransport.connect(host: direct.host, port: direct.port)
-                    try Task.checkCancellation()
                     session = RFBSession(transport: transport, password: directPassword, username: direct.username)
+                    // run() closes the socket. A cancel between connect and run would otherwise leave it open.
+                    do { try Task.checkCancellation() } catch {
+                        transport.close()
+                        throw error
+                    }
                 } else {
                     state = .stopped("This connection is missing its computer.")
                     task = nil

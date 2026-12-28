@@ -6,18 +6,25 @@ import Security
 /// RFB sign-in: none, the classic VNC password, and Apple's Diffie-Hellman account login.
 enum RFBAuth {
     /// VNC's DES key is the first eight characters, each with its bits reversed.
-    static func vncResponse(challenge: [UInt8], password: String) -> [UInt8] {
+    static func vncResponse(challenge: [UInt8], password: String) throws -> [UInt8] {
+        guard challenge.count == 16 else { throw StreamError.malformed("Bad VNC challenge") }
         var key = Array(password.utf8.prefix(8)).map { byte in (0..<8).reduce(UInt8(0)) { $0 | (byte >> $1 & 1) << (7 - $1) } }
         key += Array(repeating: 0, count: 8 - key.count)
         var output = [UInt8](repeating: 0, count: 16)
         var moved = 0
-        CCCrypt(CCOperation(kCCEncrypt), CCAlgorithm(kCCAlgorithmDES), CCOptions(kCCOptionECBMode), key, 8, nil, challenge, 16, &output, 16, &moved)
+        let status = challenge.withUnsafeBytes { challengeBytes in
+            CCCrypt(
+                CCOperation(kCCEncrypt), CCAlgorithm(kCCAlgorithmDES), CCOptions(kCCOptionECBMode), key, 8, nil, challengeBytes.baseAddress, 16, &output,
+                16, &moved)
+        }
+        guard status == kCCSuccess, moved == 16 else { throw StreamError.refused("Could not answer the VNC password challenge.") }
         return output
     }
 
     /// Apple security type 30: Diffie-Hellman, then AES-128-ECB of the username and password.
     static func appleResponse(
-        generator: Int, keySize: Int, prime: [UInt8], serverPublic: [UInt8], username: String, password: String, random: (Int) -> [UInt8] = randomBytes
+        generator: Int, keySize: Int, prime: [UInt8], serverPublic: [UInt8], username: String, password: String,
+        random: (Int) throws -> [UInt8] = randomBytes
     ) throws -> [UInt8] {
         guard (64...1024).contains(keySize), prime.count == keySize, serverPublic.count == keySize else {
             throw StreamError.refused("This Mac sent a sign-in this app can't use.")
@@ -29,7 +36,7 @@ enum RFBAuth {
             throw StreamError.refused("This Mac sent a sign-in this app can't use.")
         }
 
-        var privateBytes = random(keySize + 8)
+        var privateBytes = try random(keySize + 8)
         var secret = BigUInt(bytes: privateBytes)
         privateBytes = []
         let span = p - BigUInt(3)
@@ -39,19 +46,20 @@ enum RFBAuth {
         let shared = peer.power(secret, modulo: p).bytes(paddedTo: keySize)
         let key = Array(Insecure.MD5.hash(data: Data(shared)))
 
-        var block = random(128)
+        var block = try random(128)
         pack(username, into: &block, at: 0)
         pack(password, into: &block, at: 64)
-        let encrypted = aesECB(block, key: key)
+        let encrypted = try aesECB(block, key: key)
         return encrypted + clientPublic
     }
 
-    static func randomBytes(_ count: Int) -> [UInt8] {
+    static func randomBytes(_ count: Int) throws -> [UInt8] {
         var bytes = [UInt8](repeating: 0, count: count)
-        let status = bytes.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, count, $0.baseAddress!) }
-        if status != errSecSuccess {
-            for i in 0..<count { bytes[i] = UInt8.random(in: 0...255) }
+        let status = bytes.withUnsafeMutableBytes { buffer -> OSStatus in
+            guard let base = buffer.baseAddress else { return errSecParam }
+            return SecRandomCopyBytes(kSecRandomDefault, count, base)
         }
+        guard status == errSecSuccess else { throw StreamError.refused("Could not make a sign-in key.") }
         return bytes
     }
 
@@ -61,12 +69,15 @@ enum RFBAuth {
         block[offset + utf8.count] = 0
     }
 
-    private static func aesECB(_ input: [UInt8], key: [UInt8]) -> [UInt8] {
+    private static func aesECB(_ input: [UInt8], key: [UInt8]) throws -> [UInt8] {
         var output = [UInt8](repeating: 0, count: input.count)
         var moved = 0
-        CCCrypt(
-            CCOperation(kCCEncrypt), CCAlgorithm(kCCAlgorithmAES), CCOptions(kCCOptionECBMode), key, kCCKeySizeAES128, nil, input, input.count, &output,
-            output.count, &moved)
+        let status = input.withUnsafeBytes { inputBytes in
+            CCCrypt(
+                CCOperation(kCCEncrypt), CCAlgorithm(kCCAlgorithmAES), CCOptions(kCCOptionECBMode), key, kCCKeySizeAES128, nil, inputBytes.baseAddress,
+                input.count, &output, output.count, &moved)
+        }
+        guard status == kCCSuccess, moved == input.count else { throw StreamError.refused("Could not finish the Mac sign-in.") }
         return output
     }
 }

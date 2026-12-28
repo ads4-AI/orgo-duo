@@ -19,7 +19,11 @@ public final class TCPTransport: ByteTransport, @unchecked Sendable {
     /// Opens a TCP connection and waits until it is ready, or throws a plain-English reason.
     public static func connect(host: String, port: UInt16, timeout: Duration = .seconds(10)) async throws -> TCPTransport {
         let transport = TCPTransport(host: host, port: port)
-        try await transport.waitUntilReady(timeout: timeout)
+        try await withTaskCancellationHandler {
+            try await transport.waitUntilReady(timeout: timeout)
+        } onCancel: {
+            transport.close()
+        }
         return transport
     }
 
@@ -71,7 +75,6 @@ public final class TCPTransport: ByteTransport, @unchecked Sendable {
             group.addTask { try await self.awaitReady() }
             group.addTask {
                 try await Task.sleep(for: timeout)
-                self.close()
                 throw StreamError.refused(Self.unreachable(host: self.host, port: self.port, detail: "timed out"))
             }
             do {
@@ -79,6 +82,7 @@ public final class TCPTransport: ByteTransport, @unchecked Sendable {
                 group.cancelAll()
             } catch {
                 group.cancelAll()
+                close()
                 throw error
             }
         }

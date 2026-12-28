@@ -7,7 +7,7 @@ final class ZlibDecoder {
     func decode(_ r: PixelRect, from reader: ByteReader, into screen: Framebuffer) async throws {
         let length = Int(try await reader.u32())
         let pixels = r.width * r.height * 4
-        guard length <= pixels + 1024, pixels <= 32 << 20 else { throw StreamError.malformed("Oversized zlib rectangle") }
+        guard length <= pixels + 1024, pixels <= (40 << 20) * 4 else { throw StreamError.malformed("Oversized zlib rectangle") }
         let data = try stream.inflate(try await reader.bytes(length), to: pixels)
         screen.write(r) { row, y in
             for x in 0..<r.width {
@@ -27,7 +27,7 @@ final class ZRLEDecoder {
     func decode(_ r: PixelRect, from reader: ByteReader, into screen: Framebuffer) async throws {
         let length = Int(try await reader.u32())
         let ceiling = r.width * r.height * 8 + 4096
-        guard length <= ceiling, ceiling <= 40 << 20 else { throw StreamError.malformed("Oversized ZRLE rectangle") }
+        guard length <= ceiling, r.width * r.height <= 40 << 20 else { throw StreamError.malformed("Oversized ZRLE rectangle") }
         var data = try stream.inflate(try await reader.bytes(length), max: ceiling)
         var offset = 0
 

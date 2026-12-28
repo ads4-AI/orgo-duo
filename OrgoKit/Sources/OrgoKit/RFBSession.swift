@@ -85,14 +85,24 @@ public final class RFBSession: Sendable {
 
     /// Moves the pointer, and presses or releases buttons: `buttons` is everything held down now.
     public func pointer(x: Int, y: Int, buttons: PointerButtons = []) {
-        let message = [5, buttons.rawValue] + Self.be16(x) + Self.be16(y)
-        outbox.appendMove(message, mask: buttons.rawValue)
+        let mask = wireButtons(buttons)
+        let message = [5, mask] + Self.be16(x) + Self.be16(y)
+        outbox.appendMove(message, mask: mask)
     }
 
     /// One notch of the wheel.
     public func scroll(_ direction: PointerButtons, x: Int, y: Int, held: PointerButtons = []) {
-        outbox.append([5, held.union(direction).rawValue] + Self.be16(x) + Self.be16(y))
-        outbox.append([5, held.rawValue] + Self.be16(x) + Self.be16(y))
+        outbox.append([5, wireButtons(held.union(direction))] + Self.be16(x) + Self.be16(y))
+        outbox.append([5, wireButtons(held)] + Self.be16(x) + Self.be16(y))
+    }
+
+    /// RFB 003.889 reads the pointer mask as macOS button numbers, so middle and right are swapped.
+    private func wireButtons(_ buttons: PointerButtons) -> UInt8 {
+        let raw = buttons.rawValue
+        guard apple.withLock({ $0 }) else { return raw }
+        let middle = raw & PointerButtons.middle.rawValue
+        let right = raw & PointerButtons.right.rawValue
+        return (raw & ~0b110) | (middle == 0 ? 0 : PointerButtons.right.rawValue) | (right == 0 ? 0 : PointerButtons.middle.rawValue)
     }
 
     public func key(_ keysym: UInt32, down: Bool) {
@@ -147,16 +157,23 @@ public final class RFBSession: Sendable {
             throw StreamError.refused(reason.isEmpty ? "The computer refused the password." : reason)
         }
 
-        try await transport.send(Data([1]))  // Shared: never disconnects whoever else is watching.
+        // Shared, and on a Mac the extended ServerInit. 0x40 would ask for session select, which this app does not do.
+        try await transport.send(Data([isApple ? 0x81 : 1]))
         let size = PixelSize(width: try await reader.u16(), height: try await reader.u16())
         try await reader.skip(16)
         var nameLength = Int(try await reader.u32())
         if isApple, nameLength == 0 {
-            try await reader.skip(4 + 16)  // Extended ServerInit: flags and the message bitmap.
+            try await reader.skip(4 + 16)  // Older extended ServerInit: flags and the message bitmap.
             nameLength = Int(try await reader.u32())
         }
         guard nameLength <= Limit.text else { throw StreamError.malformed("Oversized text") }
-        let name = String(decoding: try await reader.bytes(nameLength), as: UTF8.self)
+        var nameBytes = try await reader.bytes(nameLength)
+        if isApple, nameBytes.count >= 22, nameBytes[0] == 0, nameBytes[1] == 0 {
+            nameBytes = Array(nameBytes.dropFirst(22))
+            while nameBytes.last == 0 { nameBytes.removeLast() }
+            if let start = nameBytes.lastIndex(of: 0) { nameBytes = Array(nameBytes.suffix(from: start + 1)) }
+        }
+        let name = String(decoding: nameBytes, as: UTF8.self)
         if size.width == 0 || size.height == 0 {
             throw StreamError.malformed("Empty screen")
         } else if Self.fits(size) {
@@ -192,7 +209,7 @@ public final class RFBSession: Sendable {
                 Data(try RFBAuth.appleResponse(generator: generator, keySize: keySize, prime: prime, serverPublic: serverPublic, username: username, password: password)))
         } else if types.contains(2) {
             try await transport.send(Data([2]))
-            try await transport.send(Data(RFBAuth.vncResponse(challenge: try await reader.bytes(16), password: password)))
+            try await transport.send(Data(try RFBAuth.vncResponse(challenge: try await reader.bytes(16), password: password)))
         } else if types.contains(1) {
             try await transport.send(Data([1]))
         } else if types.contains(30) {
@@ -296,6 +313,9 @@ public final class RFBSession: Sendable {
                 if flags & 1 << 31 != 0 {
                     outbox.append([248, 0, 0, 0] + Self.be32(flags & 0b111) + [UInt8(payload.count)] + payload)
                 }
+            case 20:
+                // Apple MiscStatus: pad, length, then a command. Heartbeats must not end the session.
+                try await reader.skip(7)
             case let type:
                 throw StreamError.malformed("Unknown message \(type)")
             }
@@ -420,7 +440,7 @@ public final class RFBSession: Sendable {
             try framebuffer.resize(to: size)
             emit.yield(.resized(size))
         } else if !Self.fits(size), let id = mainID ?? firstID {
-            outbox.append([0x0d, 0, 0, 0] + Self.be32(id))
+            outbox.append([0x0d, id == 0 ? 1 : 0, 0, 0] + Self.be32(id))
         } else if !Self.fits(framebuffer.size), !Self.fits(size) {
             throw StreamError.refused("This Mac's displays are too large to show together. Disconnect an extra display, then try again.")
         }

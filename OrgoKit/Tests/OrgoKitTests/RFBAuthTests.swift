@@ -5,13 +5,20 @@ import Testing
 @testable import OrgoKit
 
 struct RFBAuthTests {
-    @Test func vncPasswordUsesBitReversedDES() {
+    @Test func vncPasswordUsesBitReversedDES() throws {
         let challenge = [UInt8](repeating: 0xA5, count: 16)
-        let answer = RFBAuth.vncResponse(challenge: challenge, password: "secret")
+        let answer = try RFBAuth.vncResponse(challenge: challenge, password: "secret")
         #expect(answer.count == 16)
-        #expect(answer == RFBAuth.vncResponse(challenge: challenge, password: "secret"))
-        #expect(answer != RFBAuth.vncResponse(challenge: challenge, password: "other"))
+        #expect(answer == (try RFBAuth.vncResponse(challenge: challenge, password: "secret")))
+        #expect(answer != (try RFBAuth.vncResponse(challenge: challenge, password: "other")))
         #expect(answer != challenge)
+        #expect(answer == [0xd3, 0xc4, 0xb1, 0x48, 0xfd, 0xcc, 0xb6, 0x21, 0xd3, 0xc4, 0xb1, 0x48, 0xfd, 0xcc, 0xb6, 0x21])
+    }
+
+    @Test func vncPasswordRejectsAShortChallenge() {
+        #expect(throws: StreamError.self) {
+            try RFBAuth.vncResponse(challenge: [0xA5], password: "secret")
+        }
     }
 
     @Test func appleDiffieHellmanAgreesWithTheServer() throws {

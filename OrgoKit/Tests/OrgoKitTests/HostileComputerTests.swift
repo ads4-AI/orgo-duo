@@ -73,6 +73,20 @@ struct HostileComputerTests {
         #expect(isMalformed(await ending(greeting() + [248, 0, 0, 0] + be32(0) + [255])))
     }
 
+    @Test func aMacSizedScreenIsNotRejectedAsOversized() async {
+        let zlib = await ending(greeting(width: 5120, height: 2880) + rectangle(6, width: 5120, height: 2880, be32(0)))
+        if case .malformed(let detail) = zlib { #expect(!detail.contains("Oversized")) } else { #expect(zlib != nil) }
+        let zrle = await ending(greeting(width: 3840, height: 2160) + rectangle(16, width: 3840, height: 2160, be32(0)))
+        if case .malformed(let detail) = zrle { #expect(!detail.contains("Oversized")) } else { #expect(zrle != nil) }
+    }
+
+    @Test func appleExtendedServerInitKeepsTheStreamAligned() async {
+        var name = [UInt8](repeating: 0, count: 22) + Array("Mac mini".utf8)
+        let hello = Array("RFB 003.889\n".utf8) + [1, 1] + [0, 0, 0, 0] + be16(32) + be16(32) + Array(repeating: 0, count: 16) + be32(name.count) + name
+        #expect(await ending(hello + [2]) == .closed(code: 1000, reason: "end of script"))
+        #expect(await ending(hello + [20, 0, 0, 4, 0, 1, 0, 4]) == .closed(code: 1000, reason: "end of script"))
+    }
+
     @Test func nothingIsDrawnOutsideTheScreen() async {
         for encoding in [0, 1, 7] {
             #expect(isMalformed(await ending(greeting() + rectangle(encoding, x: 30, y: 30, [0, 0, 0, 0]))))
