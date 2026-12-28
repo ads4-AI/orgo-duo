@@ -13,7 +13,8 @@ final class Connection {
         case stopped(String)
     }
 
-    let computer: Computer
+    let computer: Computer?
+    let title: String
     private(set) var state = State.working("Connecting…")
     private(set) var keyboard: KeyboardState
     private(set) var canResize = false
@@ -21,6 +22,7 @@ final class Connection {
     private(set) var notice: String?
     let trackpad: TrackpadSettings
     let os: OperatingSystem
+    let usesOrgo: Bool
 
     // Read by the display every frame, so kept out of SwiftUI's observation.
     @ObservationIgnored private(set) var session: RFBSession?
@@ -34,7 +36,9 @@ final class Connection {
     @ObservationIgnored private var isSecondClick = false
     /// How often a click button went down.
     @ObservationIgnored private(set) var buttonPresses = 0
-    @ObservationIgnored private let client: OrgoClient
+    @ObservationIgnored private let client: OrgoClient?
+    @ObservationIgnored private let direct: ConnectionProfile?
+    @ObservationIgnored private let directPassword: String
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
 
@@ -61,10 +65,27 @@ final class Connection {
     init(computer: Computer, client: OrgoClient, trackpad: TrackpadSettings) {
         self.computer = computer
         self.client = client
+        self.direct = nil
+        self.directPassword = ""
         self.trackpad = trackpad
+        title = computer.name
         os = computer.system ?? .linux
+        usesOrgo = true
         keyboard = KeyboardState(os: os)
         pointer = TrackpadPointer(size: PixelSize(width: 1280, height: 720), os: os)
+    }
+
+    init(profile: ConnectionProfile, password: String, trackpad: TrackpadSettings) {
+        computer = nil
+        client = nil
+        direct = profile
+        directPassword = password
+        self.trackpad = trackpad
+        title = profile.name
+        os = .mac
+        usesOrgo = false
+        keyboard = KeyboardState(os: .mac)
+        pointer = TrackpadPointer(size: PixelSize(width: 1280, height: 720), os: .mac)
     }
 
     // MARK: Staying connected
@@ -94,23 +115,38 @@ final class Connection {
         while !Task.isCancelled {
             do {
                 state = .working(failures == 0 ? "Connecting…" : "Reconnecting…")
-                let current = try await client.computer(computer.id)
-                if !current.isRunning {
-                    // Someone turned it off while it was in use here. Waking it by itself would undo that.
-                    guard !wasLive else {
-                        UIApplication.shared.isIdleTimerDisabled = false
-                        state = .stopped("\(computer.name) was turned off.")
-                        task = nil
-                        return
+                let session: RFBSession
+                if let computer, let client {
+                    let current = try await client.computer(computer.id)
+                    if !current.isRunning {
+                        // Someone turned it off while it was in use here. Waking it by itself would undo that.
+                        guard !wasLive else {
+                            UIApplication.shared.isIdleTimerDisabled = false
+                            state = .stopped("\(computer.name) was turned off.")
+                            task = nil
+                            return
+                        }
+                        state = .working("Waking \(computer.name)…")
                     }
-                    state = .working("Waking \(computer.name)…")
+                    try await client.wake(current)
+                    let password = try await client.screenPassword(computer.id)
+                    try Task.checkCancellation()
+                    let url = OrgoClient.streamURL(computer: computer.id, password: password)
+                    session = RFBSession(transport: WebSocketTransport(url: url), password: password)
+                } else if let direct {
+                    state = .working(failures == 0 ? "Connecting to \(direct.host)…" : "Reconnecting…")
+                    let transport = try await TCPTransport.connect(host: direct.host, port: direct.port)
+                    session = RFBSession(transport: transport, password: directPassword, username: direct.username)
+                    // run() closes the socket. A cancel between connect and run would otherwise leave it open.
+                    do { try Task.checkCancellation() } catch {
+                        transport.close()
+                        throw error
+                    }
+                } else {
+                    state = .stopped("This connection is missing its computer.")
+                    task = nil
+                    return
                 }
-                try await client.wake(current)
-                let password = try await client.screenPassword(computer.id)
-                try Task.checkCancellation()
-
-                let url = OrgoClient.streamURL(computer: computer.id, password: password)
-                let session = RFBSession(transport: WebSocketTransport(url: url), password: password)
                 self.session = session
                 canResize = false
                 let events = Task {
@@ -191,7 +227,7 @@ final class Connection {
     /// Asks which program is in front, since the same Mac shortcut means different keys in each. A window takes a moment to
     /// open, so this asks more than once. A Mac needs no translation, and is not asked.
     private func checkFocus(after delays: Double...) {
-        guard os != .mac else { return }
+        guard os != .mac, let client, let computer else { return }
         focusTask?.cancel()
         focusTask = Task {
             for delay in delays {
@@ -289,7 +325,10 @@ final class Connection {
         let action = flick == .right ? DesktopAction.back : .forward
         func hasPages(_ app: AppKind) -> Bool { app == .browser || app == .files }
         if os == .mac {
-            Task { if let app = try? await client.frontApp(of: computer), hasPages(app) { perform(action) } }
+            Task {
+                if let client, let computer, let app = try? await client.frontApp(of: computer), hasPages(app) { perform(action) }
+                else if !usesOrgo { perform(action) }
+            }
             return true
         }
         guard hasPages(keyboard.app) else { return false }
@@ -328,7 +367,7 @@ final class Connection {
     func gather() {
         guard overview != .showDesktop else { return close(.showDesktop) }
         perform(.apps)
-        if os == .mac { Task { try? await client.openApps(on: computer) } }
+        if os == .mac { Task { if let client, let computer { try? await client.openApps(on: computer) } } }
         overview = .apps
     }
 
@@ -435,6 +474,7 @@ final class Connection {
 
     private func takeScreenshot(_ request: ScreenshotRequest) {
         Task {
+            guard let client, let computer else { return }
             do {
                 try await client.takeScreenshot(request, on: computer)
                 say(request.choosesArea ? "Drag over the part to keep" : request.copies ? "Screenshot copied" : "Screenshot saved to the desktop")
@@ -455,8 +495,11 @@ final class Connection {
                 if session.setClipboard(text) {
                     // The computer fetches the text after it hears there is some: one round trip.
                     try await Task.sleep(for: .milliseconds(350))
-                } else {
+                } else if let client, let computer {
                     try await client.setClipboard(text, of: computer)
+                } else {
+                    say("That text can't go on this Mac's clipboard.")
+                    return
                 }
                 send(keyboard.paste())
             } catch {
@@ -467,7 +510,7 @@ final class Connection {
 
     /// Remembers what was on the computer's clipboard already, so that ⌘C with nothing selected leaves the phone's alone.
     private func noteClipboard() {
-        guard os != .linux, knownClipboard == nil else { return }
+        guard os != .linux, knownClipboard == nil, let client, let computer else { return }
         fetchingCopy = Task {
             let text = try? await client.clipboard(of: computer)
             if !Task.isCancelled, knownClipboard == nil { knownClipboard = text }
@@ -480,6 +523,7 @@ final class Connection {
         fetchingCopy?.cancel()
         fetchingCopy = Task {
             try? await Task.sleep(for: .milliseconds(350))
+            guard let client, let computer else { return }
             guard !Task.isCancelled, let text = try? await client.clipboard(of: computer), !Task.isCancelled, text != knownClipboard else { return }
             knownClipboard = text
             UIPasteboard.general.string = text

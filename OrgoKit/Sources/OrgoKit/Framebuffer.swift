@@ -38,7 +38,7 @@ public final class Framebuffer: @unchecked Sendable {
     /// Five copies of the screen are held at once, so a size this phone can't hold is turned away rather than tried.
     func resize(to size: PixelSize) throws {
         guard size.width > 0, size.height > 0 else { throw StreamError.malformed("Empty screen") }
-        guard size.width <= 8192, size.height <= 8192, size.width * size.height <= 16 << 20 else {
+        guard size.width <= 16384, size.height <= 16384, size.width * size.height <= 40 << 20 else {
             throw StreamError.refused("This computer's screen is too large for this app (\(size.width)×\(size.height)).")
         }
         lock.withLock {

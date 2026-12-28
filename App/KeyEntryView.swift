@@ -4,6 +4,7 @@ struct KeyEntryView: View {
     let model: AppModel
     @State private var key = ""
     @State private var isChecking = false
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(spacing: 18) {
@@ -31,6 +32,9 @@ struct KeyEntryView: View {
                 .foregroundStyle(.secondary)
             Spacer()
             Text("The key stays in this phone's Keychain.").font(.footnote).foregroundStyle(.tertiary)
+            Button("Cancel") { dismiss() }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
         }
         .frame(maxWidth: 380)
         .padding(24)
@@ -44,6 +48,7 @@ struct KeyEntryView: View {
         Task {
             await model.signIn(key: key)
             isChecking = false
+            if model.hasKey { dismiss() }
         }
     }
 }

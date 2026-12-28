@@ -11,21 +11,28 @@ final class Inflater {
     func reset() { inflateReset(&stream) }
 
     func inflate(_ input: [UInt8], to count: Int) throws -> [UInt8] {
+        let output = try inflate(input, max: count)
+        guard output.count == count else { throw StreamError.malformed("Bad compressed rectangle") }
+        return output
+    }
+
+    /// Inflates `input` and returns whatever came out, up to `max` bytes.
+    func inflate(_ input: [UInt8], max: Int) throws -> [UInt8] {
         var input = input
-        var output = [UInt8](repeating: 0, count: count)
+        var output = [UInt8](repeating: 0, count: max)
         let produced = input.withUnsafeMutableBufferPointer { source in
             output.withUnsafeMutableBufferPointer { target in
                 stream.next_in = source.baseAddress
                 stream.avail_in = UInt32(source.count)
                 stream.next_out = target.baseAddress
-                stream.avail_out = UInt32(count)
+                stream.avail_out = UInt32(max)
                 let status = zlib.inflate(&stream, Z_SYNC_FLUSH)
                 guard status == Z_OK || status == Z_STREAM_END || status == Z_BUF_ERROR else { return -1 }
-                return count - Int(stream.avail_out)
+                return max - Int(stream.avail_out)
             }
         }
-        guard produced == count else { throw StreamError.malformed("Bad compressed rectangle") }
-        return output
+        guard produced >= 0 else { throw StreamError.malformed("Bad compressed rectangle") }
+        return Array(output.prefix(produced))
     }
 }
 

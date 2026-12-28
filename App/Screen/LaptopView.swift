@@ -114,7 +114,7 @@ struct ControlStrip: View {
                 .fill(connection.state == .live ? .green : .orange)
                 .frame(width: 7, height: 7)
                 .accessibilityLabel(connection.state == .live ? "Connected" : "Not connected")
-            Text(connection.notice ?? connection.computer.name).lineLimit(1)
+            Text(connection.notice ?? connection.title).lineLimit(1)
             Spacer()
             PasteButton(payloadType: String.self) { texts in
                 Task { @MainActor in if let text = texts.first { connection.paste(text) } }
@@ -142,7 +142,7 @@ struct ComputerMenu: View {
     var body: some View {
         Menu("Computer", systemImage: "ellipsis.circle") {
             Button("Trackpad", systemImage: "hand.point.up.left") { showsTrackpad = true }
-            if connection.canResize {
+            if connection.canResize, connection.usesOrgo {
                 Button("Fit Screen to Duo", systemImage: "arrow.up.left.and.arrow.down.right") { confirmsFit = true }
             }
             Button("Reconnect", systemImage: "arrow.clockwise") { connection.retry() }
@@ -151,7 +151,7 @@ struct ComputerMenu: View {
         .confirmationDialog("Change this computer's screen size?", isPresented: $confirmsFit, titleVisibility: .visible) {
             Button("Fit to Duo") { connection.fitScreen(to: screenSpace) }
         } message: {
-            Text("Anyone else using \(connection.computer.name), including agents, will see the new size.")
+            Text("Anyone else using \(connection.title), including agents, will see the new size.")
         }
         .sheet(isPresented: $showsTrackpad) { TrackpadSettingsView(settings: connection.trackpad, os: connection.os) }
     }

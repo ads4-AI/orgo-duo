@@ -19,7 +19,7 @@
   <img alt="Status: experimental" src="https://img.shields.io/badge/status-experimental-fd690f">
 </p>
 
-Orgo Duo turns an iPhone Duo into a laptop. The computer itself runs in the cloud on [Orgo](https://www.orgo.ai): a full Linux, Windows or Mac desktop. Paste an Orgo API key, pick a computer, and fold the phone halfway.
+Orgo Duo turns an iPhone Duo into a laptop. The computer can be a cloud desktop on [Orgo](https://www.orgo.ai), or a Mac mini reached directly over Tailscale or the local network with Screen Sharing. Pick a computer, and fold the phone halfway.
 
 It is a native Swift app that streams the desktop itself, not a web page in a wrapper.
 
@@ -35,7 +35,7 @@ You need:
 
 - an iPhone Duo on iOS 27.1 or later
 - a Mac with Xcode 27.1 or later, signed in to your Apple Account
-- an [Orgo](https://www.orgo.ai) account with a computer, and an [API key](https://www.orgo.ai/settings/api-keys)
+- an [Orgo](https://www.orgo.ai) account with a computer, and an [API key](https://www.orgo.ai/settings/api-keys), **or** a Mac with Screen Sharing on, reachable by Tailscale or the local network
 
 **1. Get the code**
 
@@ -58,7 +58,7 @@ scripts/install.sh
 
 The script finds your Apple team, gives the app an ID of its own, and prints the date the app stops opening. With a free Apple Account that is [7 days away](https://developer.apple.com/support/compare-memberships); run the script again to renew. If the phone says the developer isn't trusted, allow it under Settings → General → VPN & Device Management.
 
-**4. Open Orgo Duo and paste your API key.** Use a key [limited to one workspace](https://docs.orgo.ai/api-reference/authentication), not one for your whole account.
+**4. Open Orgo Duo.** For Orgo, paste your API key. Use a key [limited to one workspace](https://docs.orgo.ai/api-reference/authentication), not one for your whole account. For a Mac mini, open **Mac mini (Tailscale)**, enter the Mac user name and password, and connect. The default host is `adams-mac-mini.tail7fb18e.ts.net` on port `5900`.
 
 No iPhone Duo? Run `xcodegen generate`, open `OrgoDuo.xcodeproj`, and pick the iPhone Duo simulator.
 
@@ -117,6 +117,7 @@ flowchart LR
   K -- "HTTPS" --> O["www.orgo.ai"]
   K -- "RFB (VNC) over secure WebSocket" --> O
   O --> C["Your cloud computer"]
+  K -- "RFB (VNC) over TCP" --> M["Mac mini on Tailscale"]
 ```
 
 - **The fold.** iOS reports where the crease is, and the layout splits there: nothing important sits on the bend.
@@ -131,7 +132,8 @@ An Orgo API key can control your computers, so the app is careful with it:
 
 - The key lives in the phone's Keychain. It is left out of backups and iCloud, and can be read only while the phone is unlocked.
 - The computer's screen password is fetched for each connection and never saved.
-- The app talks to `www.orgo.ai` and nowhere else. It has no analytics, no server of its own, and no third-party code.
+- Orgo connections talk to `www.orgo.ai`. Direct VNC talks only to the host you saved. There is no analytics, no server of the app's own, and no third-party code.
+- Direct VNC passwords live in the Keychain, never in UserDefaults.
 - What a cloud computer sends is treated as untrusted, and tests play a hostile one.
 
 **Removing the app does not remove the key**, because iOS keeps Keychain items. Tap the key button in the computer list first, or delete the key on orgo.ai.
@@ -146,7 +148,7 @@ An Orgo API key can control your computers, so the app is careful with it:
 - Scrolling moves in steps on Linux and Windows computers. On a Mac it is smooth.
 - No sound.
 - One screen per computer.
-- Not on the App Store: you build and install it yourself.
+- Direct VNC needs Screen Sharing on the Mac, and Tailscale on both the phone and the Mac when you are not on the same LAN.
 
 ## Development
 

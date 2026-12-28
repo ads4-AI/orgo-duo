@@ -29,7 +29,7 @@ final class ScreenView: PointerSurface {
         layer.addSublayer(picture)
         layer.addSublayer(arrow)
         isAccessibilityElement = true
-        accessibilityLabel = "Screen of \(connection.computer.name)"
+        accessibilityLabel = "Screen of \(connection.title)"
         accessibilityTraits = .allowsDirectInteraction
     }
 

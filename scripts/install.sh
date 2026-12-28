@@ -17,7 +17,7 @@ if [[ -z $team ]]; then
   print -u2 "No signing certificate found. In Xcode: Settings → Apple Accounts → your account → Manage Certificates → + → Apple Development."
   exit 1
 fi
-bundle=${BUNDLE_ID:-com.orgoduo.${team:l}}
+bundle=${BUNDLE_ID:-com.ads4ai.orgoduo}
 
 list=$(mktemp)
 trap 'rm -f "$list"' EXIT
