@@ -1,4 +1,3 @@
-import CommonCrypto
 import Foundation
 import os
 import zlib
@@ -39,7 +38,9 @@ public final class RFBSession: Sendable {
 
     private let transport: any ByteTransport
     private let password: String
+    private let username: String
     private let patience: Duration
+    private let apple = OSAllocatedUnfairLock(initialState: false)
     private let heard = OSAllocatedUnfairLock(initialState: ContinuousClock.now)
     private let outbox = Outbox()
     private let emit: AsyncStream<Event>.Continuation
@@ -47,9 +48,11 @@ public final class RFBSession: Sendable {
     private let abilities = OSAllocatedUnfairLock(initialState: Abilities())
 
     /// `patience` is how long the computer may say nothing before the stream counts as dead.
-    public init(transport: any ByteTransport, password: String, patience: Duration = .seconds(12)) {
+    /// `username` is the Mac account name for Apple Screen Sharing; Orgo computers leave it empty.
+    public init(transport: any ByteTransport, password: String, username: String = "", patience: Duration = .seconds(12)) {
         self.transport = transport
         self.password = password
+        self.username = username
         self.patience = patience
         (events, emit) = AsyncStream.makeStream()
     }
@@ -65,7 +68,7 @@ public final class RFBSession: Sendable {
                 group.addTask {
                     let reader = ByteReader(self.transport, heard: self.heard)
                     try await self.handshake(reader)
-                    try await self.receiveLoop(reader)
+                    try await self.receiveLoop(reader, zlib: ZlibDecoder(), zrle: ZRLEDecoder())
                 }
                 defer {
                     group.cancelAll()
@@ -123,57 +126,99 @@ public final class RFBSession: Sendable {
     private func handshake(_ reader: ByteReader) async throws {
         let version = String(decoding: try await reader.bytes(12), as: UTF8.self)
         guard version.hasPrefix("RFB ") else { throw StreamError.malformed("Not a desktop stream") }
-        try await transport.send(Data("RFB 003.008\n".utf8))
+        let isApple = version.contains("003.889")
+        apple.withLock { $0 = isApple }
+        try await transport.send(Data((isApple ? "RFB 003.889\n" : "RFB 003.008\n").utf8))
 
         let count = Int(try await reader.u8())
-        guard count > 0 else { throw StreamError.refused(try await Self.string(reader)) }
-        let types = try await reader.bytes(count)
-        if types.contains(1) {
-            try await transport.send(Data([1]))
-        } else if types.contains(2) {
-            try await transport.send(Data([2]))
-            try await transport.send(Data(Self.answer(challenge: try await reader.bytes(16), password: password)))
-        } else {
-            throw StreamError.refused("This computer asks for a sign-in this app doesn't know (\(types)).")
+        guard count > 0 else {
+            let reason = (try? await Self.string(reader)) ?? ""
+            throw StreamError.refused(reason.isEmpty ? "The computer refused the connection." : reason)
         }
-        guard try await reader.u32() == 0 else { throw StreamError.refused(try await Self.string(reader)) }
+        let types = try await reader.bytes(count)
+        try await authenticate(types, apple: isApple, reader: reader)
+        let result = try await reader.u32()
+        if result != 0 {
+            if isApple {
+                throw StreamError.refused(
+                    "The Mac refused this username or password. Use a Mac account that is allowed to share the screen, or turn on the VNC password in Screen Sharing settings.")
+            }
+            let reason = (try? await Self.string(reader)) ?? ""
+            throw StreamError.refused(reason.isEmpty ? "The computer refused the password." : reason)
+        }
 
         try await transport.send(Data([1]))  // Shared: never disconnects whoever else is watching.
         let size = PixelSize(width: try await reader.u16(), height: try await reader.u16())
         try await reader.skip(16)
-        let name = try await Self.string(reader)
-        try framebuffer.resize(to: size)
+        var nameLength = Int(try await reader.u32())
+        if isApple, nameLength == 0 {
+            try await reader.skip(4 + 16)  // Extended ServerInit: flags and the message bitmap.
+            nameLength = Int(try await reader.u32())
+        }
+        guard nameLength <= Limit.text else { throw StreamError.malformed("Oversized text") }
+        let name = String(decoding: try await reader.bytes(nameLength), as: UTF8.self)
+        if size.width == 0 || size.height == 0 {
+            throw StreamError.malformed("Empty screen")
+        } else if Self.fits(size) {
+            try framebuffer.resize(to: size)
+        } else if !isApple {
+            throw StreamError.refused("This computer's screen is too large for this app (\(size.width)×\(size.height)).")
+        }
 
         outbox.open()
         // 32-bit little-endian pixels, red << 16 | green << 8 | blue: what iOS surfaces hold.
         outbox.append([0, 0, 0, 0, 32, 24, 0, 1] + Self.be16(255) + Self.be16(255) + Self.be16(255) + [16, 8, 0, 0, 0, 0])
-        let encodings: [Encoding] = [
-            .tight, .copyRect, .raw, .extendedDesktopSize, .desktopSize, .lastRect, .cursorWithAlpha, .cursor,
+        var encodings: [Encoding] = [
+            .tight, .zlib, .zrle, .copyRect, .raw, .extendedDesktopSize, .desktopSize, .lastRect, .cursorWithAlpha, .cursor,
             .continuousUpdates, .fence, .extendedClipboard, .jpegQuality8, .compression2,
         ]
+        if isApple { encodings.append(.appleDisplayLayout) }
         outbox.append([2, 0] + Self.be16(encodings.count) + encodings.flatMap { Self.be32(UInt32(bitPattern: $0.rawValue)) })
-        requestUpdate(incremental: false)
-        emit.yield(.connected(name: name, size: size))
+        if Self.fits(size) { requestUpdate(incremental: false) } else { requestUpdate(incremental: false, size: size) }
+        emit.yield(.connected(name: name.isEmpty ? "Mac" : name, size: Self.fits(size) ? size : PixelSize(width: 1, height: 1)))
     }
 
-    private static func answer(challenge: [UInt8], password: String) -> [UInt8] {
-        // VNC's DES key is the first eight characters, each with its bits reversed.
-        var key = Array(password.utf8.prefix(8)).map { byte in (0..<8).reduce(UInt8(0)) { $0 | (byte >> $1 & 1) << (7 - $1) } }
-        key += Array(repeating: 0, count: 8 - key.count)
-        var output = [UInt8](repeating: 0, count: 16)
-        var moved = 0
-        CCCrypt(CCOperation(kCCEncrypt), CCAlgorithm(kCCAlgorithmDES), CCOptions(kCCOptionECBMode), key, 8, nil, challenge, 16, &output, 16, &moved)
-        return output
+    private func authenticate(_ types: [UInt8], apple: Bool, reader: ByteReader) async throws {
+        if types.contains(1), password.isEmpty, username.isEmpty {
+            try await transport.send(Data([1]))
+        } else if types.contains(30), !username.isEmpty {
+            try await transport.send(Data([30]))
+            let generator = try await reader.u16()
+            let keySize = try await reader.u16()
+            guard (64...1024).contains(keySize) else { throw StreamError.refused("This Mac sent a sign-in this app can't use.") }
+            let prime = try await reader.bytes(keySize)
+            let serverPublic = try await reader.bytes(keySize)
+            try await transport.send(
+                Data(try RFBAuth.appleResponse(generator: generator, keySize: keySize, prime: prime, serverPublic: serverPublic, username: username, password: password)))
+        } else if types.contains(2) {
+            try await transport.send(Data([2]))
+            try await transport.send(Data(RFBAuth.vncResponse(challenge: try await reader.bytes(16), password: password)))
+        } else if types.contains(1) {
+            try await transport.send(Data([1]))
+        } else if types.contains(30) {
+            throw StreamError.refused("This Mac asks for a user name and password. Enter the Mac account that Screen Sharing allows.")
+        } else {
+            let offered = types.map(String.init).joined(separator: ", ")
+            throw StreamError.refused(
+                apple
+                    ? "This Mac asks for a sign-in this app doesn't know (\(offered)). Turn on Screen Sharing, and allow either a Mac account or a VNC password."
+                    : "This computer asks for a sign-in this app doesn't know (\(offered)).")
+        }
+    }
+
+    private static func fits(_ size: PixelSize) -> Bool {
+        size.width > 0 && size.height > 0 && size.width <= 16384 && size.height <= 16384 && size.width * size.height <= 40 << 20
     }
 
     // MARK: Receiving
 
     private enum Encoding: Int32 {
-        case raw = 0, copyRect = 1, tight = 7
+        case raw = 0, copyRect = 1, zlib = 6, tight = 7, zrle = 16
         case desktopSize = -223, lastRect = -224, cursor = -239, cursorWithAlpha = -314
         case extendedDesktopSize = -308, fence = -312, continuousUpdates = -313
         case extendedClipboard = -1_063_131_698
         case jpegQuality8 = -24, compression2 = -254
+        case appleDisplayLayout = 1105
     }
 
     private enum Clipboard {
@@ -211,19 +256,20 @@ public final class RFBSession: Sendable {
         }
     }
 
-    private func requestUpdate(incremental: Bool) {
-        let size = framebuffer.size
+    private func requestUpdate(incremental: Bool, size: PixelSize? = nil) {
+        let size = size ?? framebuffer.size
+        guard size.width > 0, size.height > 0 else { return }
         outbox.append([3, incremental ? 1 : 0] + Self.be16(0) + Self.be16(0) + Self.be16(size.width) + Self.be16(size.height))
     }
 
-    private func receiveLoop(_ reader: ByteReader) async throws {
+    private func receiveLoop(_ reader: ByteReader, zlib: ZlibDecoder, zrle: ZRLEDecoder) async throws {
         let tight = TightDecoder()
         var pushing = false  // The server sends updates by itself; no need to ask for each one.
 
         while true {
             switch try await reader.u8() {
             case 0:
-                let resized = try await readUpdate(reader, tight: tight)
+                let resized = try await readUpdate(reader, tight: tight, zlib: zlib, zrle: zrle)
                 if pushing {
                     if resized { enableContinuousUpdates() }
                 } else {
@@ -262,7 +308,7 @@ public final class RFBSession: Sendable {
     }
 
     /// Reads one screen update. Returns true when the screen changed size.
-    private func readUpdate(_ reader: ByteReader, tight: TightDecoder) async throws -> Bool {
+    private func readUpdate(_ reader: ByteReader, tight: TightDecoder, zlib: ZlibDecoder, zrle: ZRLEDecoder) async throws -> Bool {
         try await reader.skip(1)
         let count = try await reader.u16()
         var changed: [PixelRect] = []
@@ -294,6 +340,16 @@ public final class RFBSession: Sendable {
                 try framebuffer.validate(r)
                 try await tight.decode(r, from: reader, into: framebuffer)
                 changed.append(r)
+            case .zlib:
+                try framebuffer.validate(r)
+                try await zlib.decode(r, from: reader, into: framebuffer)
+                changed.append(r)
+            case .zrle:
+                try framebuffer.validate(r)
+                try await zrle.decode(r, from: reader, into: framebuffer)
+                changed.append(r)
+            case .appleDisplayLayout:
+                try await readAppleLayout(r, reader)
             case .desktopSize, .extendedDesktopSize:
                 var accepted = true
                 if encoding == .extendedDesktopSize {
@@ -308,10 +364,15 @@ public final class RFBSession: Sendable {
                 }
                 let size = PixelSize(width: r.width, height: r.height)
                 if accepted, size != framebuffer.size {
-                    try framebuffer.resize(to: size)
-                    changed.removeAll()
-                    resized = true
-                    emit.yield(.resized(size))
+                    if size.width == 0 || size.height == 0 { throw StreamError.malformed("Empty screen") }
+                    if Self.fits(size) {
+                        try framebuffer.resize(to: size)
+                        changed.removeAll()
+                        resized = true
+                        emit.yield(.resized(size))
+                    } else if !apple.withLock({ $0 }) {
+                        throw StreamError.refused("This computer's screen is too large for this app (\(size.width)×\(size.height)).")
+                    }
                 }
             case .cursor:
                 try Self.checkCursor(r)
@@ -330,6 +391,40 @@ public final class RFBSession: Sendable {
         }
         framebuffer.commit(changed)
         return resized
+    }
+
+    /// Apple's display layout. If the combined desktop is too large, this asks for the main display alone.
+    private func readAppleLayout(_ r: PixelRect, _ reader: ByteReader) async throws {
+        let length = try await reader.u16()
+        guard length >= 20, length <= 20 + 25 * 56 else { throw StreamError.malformed("Bad display layout") }
+        let body = try await reader.bytes(length)
+        let version = Int(body[0]) << 8 | Int(body[1])
+        guard version >= 1 else { throw StreamError.malformed("Bad display layout") }
+        let fbWidth = Int(body[6]) << 8 | Int(body[7])
+        let fbHeight = Int(body[8]) << 8 | Int(body[9])
+        let count = Int(body[18]) << 8 | Int(body[19])
+        guard count >= 1, count <= 25, body.count >= 20 + count * 56 else { throw StreamError.malformed("Bad display layout") }
+
+        var mainID: UInt32?
+        var firstID: UInt32?
+        for i in 0..<count {
+            let at = 20 + i * 56
+            let id = UInt32(body[at + 16]) << 24 | UInt32(body[at + 17]) << 16 | UInt32(body[at + 18]) << 8 | UInt32(body[at + 19])
+            if firstID == nil { firstID = id }
+            let flags = UInt32(body[at + 36]) << 24 | UInt32(body[at + 37]) << 16 | UInt32(body[at + 38]) << 8 | UInt32(body[at + 39])
+            if flags & 1 != 0 { mainID = id }
+        }
+
+        let size = PixelSize(width: fbWidth, height: fbHeight)
+        if Self.fits(size), size != framebuffer.size {
+            try framebuffer.resize(to: size)
+            emit.yield(.resized(size))
+        } else if !Self.fits(size), let id = mainID ?? firstID {
+            outbox.append([0x0d, 0, 0, 0] + Self.be32(id))
+        } else if !Self.fits(framebuffer.size), !Self.fits(size) {
+            throw StreamError.refused("This Mac's displays are too large to show together. Disconnect an extra display, then try again.")
+        }
+        requestUpdate(incremental: false)
     }
 
     private static func checkCursor(_ r: PixelRect) throws {

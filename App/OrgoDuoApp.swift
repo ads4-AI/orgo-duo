@@ -13,10 +13,8 @@ struct OrgoDuoApp: App {
             Group {
                 if let connection = model.connection {
                     LaptopView(connection: connection, leave: model.leave)
-                } else if model.hasKey {
-                    ComputersView(model: model)
                 } else {
-                    KeyEntryView(model: model)
+                    HomeView(model: model)
                 }
             }
             .preferredColorScheme(.dark)
