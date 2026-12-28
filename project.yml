@@ -31,7 +31,7 @@ targets:
     info:
       path: App/Info.plist
       properties:
-        CFBundleDisplayName: Orgo Duo
+        CFBundleDisplayName: Duo Mini Mac
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
@@ -42,7 +42,7 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         CADisableMinimumFrameDurationOnPhone: true
         ITSAppUsesNonExemptEncryption: false
-        NSLocalNetworkUsageDescription: Orgo Duo connects to your Mac over Tailscale or the local network so you can share its screen.
+        NSLocalNetworkUsageDescription: Duo Mini Mac connects to your Mac over Tailscale or the local network so you can share its screen.
   OrgoDuoTests:
     type: bundle.unit-test
     platform: iOS
