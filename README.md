@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/hero.jpg" alt="Orgo Duo on a half-folded iPhone Duo: a Linux desktop above the crease, a keyboard and trackpad below." width="100%">
+  <img src="docs/hero.jpg" alt="Duo Mini Mac on a half-folded iPhone Duo: a Linux desktop above the crease, a keyboard and trackpad below." width="100%">
 </p>
 
 <p align="center">
@@ -19,7 +19,7 @@
   <img alt="Status: experimental" src="https://img.shields.io/badge/status-experimental-fd690f">
 </p>
 
-Orgo Duo turns an iPhone Duo into a laptop. The computer can be a cloud desktop on [Orgo](https://www.orgo.ai), or a Mac mini reached directly over Tailscale or the local network with Screen Sharing. Pick a computer, and fold the phone halfway.
+Duo Mini Mac turns an iPhone Duo into a laptop. The computer can be a cloud desktop on [Orgo](https://www.orgo.ai), or a Mac mini reached directly over Tailscale or the local network with Screen Sharing. Pick a computer, and fold the phone halfway.
 
 It is a native Swift app that streams the desktop itself, not a web page in a wrapper.
 
@@ -58,7 +58,7 @@ scripts/install.sh
 
 The script finds your Apple team, gives the app an ID of its own, and prints the date the app stops opening. With a free Apple Account that is [7 days away](https://developer.apple.com/support/compare-memberships); run the script again to renew. If the phone says the developer isn't trusted, allow it under Settings → General → VPN & Device Management.
 
-**4. Open Orgo Duo.** For Orgo, paste your API key. Use a key [limited to one workspace](https://docs.orgo.ai/api-reference/authentication), not one for your whole account. For a Mac mini, open **Mac mini (Tailscale)**, enter the Mac user name and password, and connect. The default host is `adams-mac-mini.tail7fb18e.ts.net` on port `5900`.
+**4. Open Duo Mini Mac.** For Orgo, paste your API key. Use a key [limited to one workspace](https://docs.orgo.ai/api-reference/authentication), not one for your whole account. For a Mac mini, open **Mac mini (Tailscale)**, enter the Mac user name and password, and connect. The default host is `adams-mac-mini.tail7fb18e.ts.net` on port `5900`.
 
 No iPhone Duo? Run `xcodegen generate`, open `OrgoDuo.xcodeproj`, and pick the iPhone Duo simulator.
 
@@ -173,4 +173,4 @@ Issues and pull requests are welcome. Never include an API key, or a screenshot 
 
 [MIT](LICENSE) © 2026 Nick Vasilescu
 
-Orgo Duo is not affiliated with, endorsed by or sponsored by Apple. iPhone, Xcode and other Apple names are trademarks of Apple Inc.
+Duo Mini Mac is not affiliated with, endorsed by or sponsored by Apple. iPhone, Xcode and other Apple names are trademarks of Apple Inc.

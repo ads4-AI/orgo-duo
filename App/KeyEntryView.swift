@@ -9,7 +9,7 @@ struct KeyEntryView: View {
     var body: some View {
         VStack(spacing: 18) {
             Spacer()
-            Text("Orgo Duo").font(.largeTitle.bold())
+            Text("Duo Mini Mac").font(.largeTitle.bold())
             Text("Your cloud computer, as a laptop that folds.").foregroundStyle(.secondary)
             SecureField("Orgo API key", text: $key)
                 .textContentType(.password)
