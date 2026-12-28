@@ -9,6 +9,7 @@ final class AppModel {
     private(set) var problem: String?
     private(set) var isLoading = false
     private(set) var hasKey: Bool
+    let trackpad = TrackpadSettings()
 
     private var client: OrgoClient?
     private static let lastComputer = "lastComputer"
@@ -54,7 +55,7 @@ final class AppModel {
     func open(_ computer: Computer) {
         guard let client else { return }
         UserDefaults.standard.set(computer.id, forKey: Self.lastComputer)
-        connection = Connection(computer: computer, client: client)
+        connection = Connection(computer: computer, client: client, trackpad: trackpad)
         connection?.resume()
     }
 
@@ -69,7 +70,7 @@ final class AppModel {
         defer { isLoading = false }
         do {
             computers = try await client.computers().sorted {
-                ($0.isSupported ? 0 : 1, $0.name) < ($1.isSupported ? 0 : 1, $1.name)
+                ($0.system == nil ? 1 : 0, $0.name) < ($1.system == nil ? 1 : 0, $1.name)
             }
             problem = nil
         } catch is CancellationError {

@@ -33,8 +33,6 @@ final class ScreenView: PointerSurface {
         accessibilityTraits = .allowsDirectInteraction
     }
 
-    required init?(coder: NSCoder) { fatalError("Not used") }
-
     override func didMoveToWindow() {
         super.didMoveToWindow()
         stop()
@@ -54,21 +52,26 @@ final class ScreenView: PointerSurface {
         place()
     }
 
-    override func remotePoint(for point: CGPoint) -> CGPoint? {
-        guard picture.frame.width > 0 else { return nil }
-        let scale = Double(surfaceSize.width) / picture.frame.width
-        return CGPoint(x: (point.x - picture.frame.minX) * scale, y: (point.y - picture.frame.minY) * scale)
+    /// The black bands around the picture are not for clicking: the edge nearest to them holds the Dock or the taskbar, and a
+    /// palm may rest there. Once one finger is on the picture, others may land anywhere.
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        super.point(inside: point, with: event) && (isTouched || picture.frame.insetBy(dx: -20, dy: -20).contains(point))
     }
 
-    /// As large as fits, centred.
+    /// A tap here lands on what is under the finger.
+    override func aim(at point: CGPoint) {
+        guard surfaceSize.width > 0 else { return }
+        connection.jumpPointer(to: connection.viewport.remote(point))
+    }
+
+    /// Pinching the screen itself magnifies the view of it. On the trackpad, it zooms in the program.
+    override func pinch(_ factor: Double, around point: CGPoint) { connection.magnify(by: factor, around: point) }
+
     private func place() {
         guard surfaceSize.width > 0, bounds.width > 0 else { return }
-        let scale = min(bounds.width / CGFloat(surfaceSize.width), bounds.height / CGFloat(surfaceSize.height))
-        let size = CGSize(width: CGFloat(surfaceSize.width) * scale, height: CGFloat(surfaceSize.height) * scale)
-        withoutAnimation {
-            picture.frame = CGRect(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
-        }
-        connection.pixelsPerPoint = 1 / scale
+        connection.fitView(in: bounds.size, showing: surfaceSize)
+        let frame = connection.viewport.frame
+        if picture.frame != frame { withoutAnimation { picture.frame = frame } }
         placeCursor()
     }
 
@@ -87,7 +90,7 @@ final class ScreenView: PointerSurface {
             free.unlock(options: [], seed: nil)
             if isNew { withoutAnimation { picture.contents = free } }
         }
-        placeCursor()
+        place()
     }
 
     private func makeSurfaces(_ size: PixelSize) {
@@ -108,9 +111,10 @@ final class ScreenView: PointerSurface {
             }
             guard let cursor = shownCursor else { return }
             // Drawn a bit larger than life: a desktop arrow is tiny on a phone.
-            let scale = picture.frame.width / CGFloat(surfaceSize.width) * 1.5
-            let x = picture.frame.minX + (connection.pointer.x + 0.5) / connection.pixelsPerPoint
-            let y = picture.frame.minY + (connection.pointer.y + 0.5) / connection.pixelsPerPoint
+            let shown = connection.viewport.scale
+            let scale = shown * 1.5
+            let x = picture.frame.minX + (connection.pointer.x + 0.5) * shown
+            let y = picture.frame.minY + (connection.pointer.y + 0.5) * shown
             arrow.frame = CGRect(
                 x: x - CGFloat(cursor.hotspotX) * scale, y: y - CGFloat(cursor.hotspotY) * scale,
                 width: CGFloat(cursor.size.width) * scale, height: CGFloat(cursor.size.height) * scale)

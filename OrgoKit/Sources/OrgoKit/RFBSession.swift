@@ -23,6 +23,15 @@ public final class RFBSession: Sendable {
         case resized(PixelSize)
         case cursor(RemoteCursor)
         case clipboard(String)
+        /// The computer can change its screen size when asked. Said once, soon after connecting, by those that can.
+        case canResize
+    }
+
+    /// What this computer's server has said it understands. A server may hang up on a message it doesn't know, so the
+    /// messages outside the basic protocol wait for this.
+    private struct Abilities {
+        var richClipboard = false
+        var resize = false
     }
 
     public let framebuffer = Framebuffer()
@@ -35,6 +44,7 @@ public final class RFBSession: Sendable {
     private let outbox = Outbox()
     private let emit: AsyncStream<Event>.Continuation
     private let offeredClipboard = OSAllocatedUnfairLock<String?>(initialState: nil)
+    private let abilities = OSAllocatedUnfairLock(initialState: Abilities())
 
     /// `patience` is how long the computer may say nothing before the stream counts as dead.
     public init(transport: any ByteTransport, password: String, patience: Duration = .seconds(12)) {
@@ -86,14 +96,23 @@ public final class RFBSession: Sendable {
         outbox.append([4, down ? 1 : 0, 0, 0] + Self.be32(keysym))
     }
 
-    /// Puts text on the computer's clipboard.
-    public func setClipboard(_ text: String) {
-        offeredClipboard.withLock { $0 = text }
-        outbox.append(Self.clipboardMessage(Clipboard.notify | Clipboard.text, []))
+    /// Puts text on the computer's clipboard. Returns false when its server only takes Western European letters and the
+    /// text has others, which would arrive as question marks.
+    @discardableResult
+    public func setClipboard(_ text: String) -> Bool {
+        if abilities.withLock({ $0.richClipboard }) {
+            offeredClipboard.withLock { $0 = text }
+            outbox.append(Self.clipboardMessage(Clipboard.notify | Clipboard.text, []))
+            return true
+        }
+        guard let latin1 = text.data(using: .isoLatin1), latin1.count <= Limit.clipboard else { return false }
+        outbox.append([6, 0, 0, 0] + Self.be32(UInt32(latin1.count)) + latin1)
+        return true
     }
 
     /// Asks the computer to change its screen size. It answers with `.resized`, or not at all when it refuses.
     public func requestSize(_ size: PixelSize) {
+        guard abilities.withLock({ $0.resize }) else { return }
         outbox.append(
             [251, 0] + Self.be16(size.width) + Self.be16(size.height) + [1, 0] + Self.be32(0)
                 + Self.be16(0) + Self.be16(0) + Self.be16(size.width) + Self.be16(size.height) + Self.be32(0))
@@ -281,6 +300,11 @@ public final class RFBSession: Sendable {
                     let screens = Int(try await reader.u8())
                     try await reader.skip(3 + screens * 16)
                     accepted = r.y == 0  // The y field holds the status of a requested change.
+                    let isNews = abilities.withLock { known in
+                        defer { known.resize = true }
+                        return !known.resize
+                    }
+                    if isNews { emit.yield(.canResize) }
                 }
                 let size = PixelSize(width: r.width, height: r.height)
                 if accepted, size != framebuffer.size {
@@ -344,6 +368,7 @@ public final class RFBSession: Sendable {
         let body = try await reader.bytes(-length - 4)
 
         if flags & Clipboard.caps != 0 {
+            abilities.withLock { $0.richClipboard = true }
             let all = Clipboard.caps | Clipboard.request | Clipboard.notify | Clipboard.provide | Clipboard.text
             outbox.append(Self.clipboardMessage(all, Self.be32(UInt32(Limit.clipboard))))
         } else if flags & Clipboard.notify != 0, flags & Clipboard.text != 0 {

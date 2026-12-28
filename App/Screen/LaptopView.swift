@@ -34,14 +34,15 @@ struct LaptopView: View {
         let (left, right) = (proxy.safeAreaInsets.leading, proxy.safeAreaInsets.trailing)
         let spareBottom = max(proxy.safeAreaInsets.bottom - 8, 0)
         let base = proxy.size.height + spareBottom - split - (crease?.height ?? 0)
+        let hasButtons = connection.trackpad.showsButtons
         return VStack(spacing: 0) {
             display.frame(height: screen.height)
             Color.clear.frame(height: crease?.height ?? 0)
             VStack(spacing: 8) {
                 ControlStrip(connection: connection, screenSpace: screen, leave: leave)
                 Keyboard(connection: connection)
-                Trackpad(connection: connection)
-                    .frame(width: (proxy.size.width + left + right) * 0.64, height: min(max(base * 0.3, 80), 200))
+                TrackpadArea(connection: connection)
+                    .frame(width: (proxy.size.width + left + right) * 0.64, height: min(max(base * (hasButtons ? 0.35 : 0.3), 80), 200))
             }
             .padding(6)
             .frame(maxHeight: .infinity)
@@ -79,6 +80,28 @@ struct LaptopView: View {
     }
 }
 
+/// The trackpad, with its two click buttons under it.
+private struct TrackpadArea: View {
+    let connection: Connection
+
+    var body: some View {
+        let hasButtons = connection.trackpad.showsButtons
+        VStack(spacing: 3) {
+            Trackpad(connection: connection)
+                .clipShape(.rect(topLeadingRadius: 14, bottomLeadingRadius: hasButtons ? 4 : 14, bottomTrailingRadius: hasButtons ? 4 : 14, topTrailingRadius: 14, style: .continuous))
+            if hasButtons {
+                HStack(spacing: 3) {
+                    ClickButton(connection: connection, holder: .leftButton)
+                        .clipShape(.rect(topLeadingRadius: 4, bottomLeadingRadius: 14, bottomTrailingRadius: 4, topTrailingRadius: 4, style: .continuous))
+                    ClickButton(connection: connection, holder: .rightButton)
+                        .clipShape(.rect(topLeadingRadius: 4, bottomLeadingRadius: 4, bottomTrailingRadius: 14, topTrailingRadius: 4, style: .continuous))
+                }
+                .frame(height: 44)
+            }
+        }
+    }
+}
+
 /// The slim row above the keyboard.
 struct ControlStrip: View {
     let connection: Connection
@@ -91,7 +114,7 @@ struct ControlStrip: View {
                 .fill(connection.state == .live ? .green : .orange)
                 .frame(width: 7, height: 7)
                 .accessibilityLabel(connection.state == .live ? "Connected" : "Not connected")
-            Text(connection.computer.name).lineLimit(1)
+            Text(connection.notice ?? connection.computer.name).lineLimit(1)
             Spacer()
             PasteButton(payloadType: String.self) { texts in
                 Task { @MainActor in if let text = texts.first { connection.paste(text) } }
@@ -114,10 +137,14 @@ struct ComputerMenu: View {
     let screenSpace: CGSize
     let leave: () -> Void
     @State private var confirmsFit = false
+    @State private var showsTrackpad = false
 
     var body: some View {
         Menu("Computer", systemImage: "ellipsis.circle") {
-            Button("Fit Screen to Duo", systemImage: "arrow.up.left.and.arrow.down.right") { confirmsFit = true }
+            Button("Trackpad", systemImage: "hand.point.up.left") { showsTrackpad = true }
+            if connection.canResize {
+                Button("Fit Screen to Duo", systemImage: "arrow.up.left.and.arrow.down.right") { confirmsFit = true }
+            }
             Button("Reconnect", systemImage: "arrow.clockwise") { connection.retry() }
             Button("All Computers", systemImage: "square.grid.2x2", action: leave)
         }
@@ -126,6 +153,7 @@ struct ComputerMenu: View {
         } message: {
             Text("Anyone else using \(connection.computer.name), including agents, will see the new size.")
         }
+        .sheet(isPresented: $showsTrackpad) { TrackpadSettingsView(settings: connection.trackpad, os: connection.os) }
     }
 }
 

@@ -19,7 +19,7 @@
   <img alt="Status: experimental" src="https://img.shields.io/badge/status-experimental-fd690f">
 </p>
 
-Orgo Duo turns an iPhone Duo into a laptop. The computer itself runs in the cloud on [Orgo](https://www.orgo.ai): a full Linux desktop with a browser, files and a terminal. Paste an Orgo API key, pick a computer, and fold the phone halfway.
+Orgo Duo turns an iPhone Duo into a laptop. The computer itself runs in the cloud on [Orgo](https://www.orgo.ai): a full Linux, Windows or Mac desktop. Paste an Orgo API key, pick a computer, and fold the phone halfway.
 
 It is a native Swift app that streams the desktop itself, not a web page in a wrapper.
 
@@ -35,7 +35,7 @@ You need:
 
 - an iPhone Duo on iOS 27.1 or later
 - a Mac with Xcode 27.1 or later, signed in to your Apple Account
-- an [Orgo](https://www.orgo.ai) account with a Linux computer, and an [API key](https://www.orgo.ai/settings/api-keys)
+- an [Orgo](https://www.orgo.ai) account with a computer, and an [API key](https://www.orgo.ai/settings/api-keys)
 
 **1. Get the code**
 
@@ -64,23 +64,47 @@ No iPhone Duo? Run `xcodegen generate`, open `OrgoDuo.xcodeproj`, and pick the i
 
 ## Using it
 
-| Trackpad | |
+The trackpad works like a MacBook's:
+
+| Fingers | Gesture | What it does |
+| --- | --- | --- |
+| One | Slide | Move the pointer |
+| | Tap, or press | Click |
+| | Press or hold, then slide | Drag |
+| Two | Tap, or press | Right-click |
+| | Slide | Scroll, with momentum |
+| | Flick sideways | Back and forward in browsers and file windows |
+| | Pinch | Zoom in the app. On the desktop above, magnify the picture |
+| | Double-tap | Magnify, if you turn on Smart zoom |
+| Three | Tap | Look up on a Mac, middle click elsewhere |
+| | Swipe up or down | Mission Control or this app's windows on a Mac, Task View on Windows, a window picker on Linux |
+| | Swipe sideways | Next or previous desktop |
+| Four | Draw together, or spread | Show all apps, or the desktop |
+
+The desktop above the fold takes the same touches, and a tap there also moves the pointer to your finger.
+
+**Click buttons.** Under the trackpad are a left and a right button, as laptops used to have. Hold one with your thumb and slide with another finger to drag. Hide them under ⋯ → Trackpad for a taller trackpad.
+
+**Pressing.** The iPhone Duo has no force sensor. The app watches how much of your fingertip touches the glass instead, which grows as you press. Set it to Light, Medium, Firm or Off under ⋯ → Trackpad, where you can also try it out. Tapping always clicks.
+
+**Keyboard:** hold a modifier, or tap it to apply it to the next key. A Mac gets every shortcut as it is. For Linux and Windows the app translates, and looks at which program is in front to do it:
+
+| You press | Linux and Windows get |
 | --- | --- |
-| Slide one finger | Move the pointer |
-| Tap | Click |
-| Tap with two fingers | Right-click |
-| Slide two fingers | Scroll |
-| Hold, or tap and then slide | Drag |
+| ⌘C in a browser, ⌘C in a terminal | Copy in both. In a terminal, ⌃C still stops the program |
+| ⌘←, ⌥←, ⌘⌫, ⌥⌫ | Start of line, one word back, delete to the start of the line, delete a word |
+| ⌘⇥, ⌘Q, ⌘M, ⌘Space | Switch, close, minimize, search |
+| ⌘[, ⌘1 to ⌘9, ⇧⌘T | Back, that tab, reopen a tab |
+| ⇧⌘3, ⇧⌘4 | A screenshot of everything, or of an area |
+| ⌥ with a letter | The Mac's symbol or accent: ⌥E, then E, types é |
 
-The desktop takes the same touches, and a tap there also moves the pointer to your finger.
+[Shortcuts.swift](OrgoKit/Sources/OrgoKit/Shortcuts.swift) has the whole list. Shortcuts whose plain translation would log out, lock or delete something do nothing.
 
-**Keyboard:** hold a modifier, or tap it to apply it to the next key. ⌘ sends Ctrl, so ⌘C and ⌘V do what your hands expect on Linux.
-
-**Clipboard:** the paste button sends the phone's clipboard to the computer. Text you copy on the computer lands on the phone's.
+**Clipboard:** the paste button sends the phone's clipboard to the computer. Text you copy on the computer lands on the phone's. On Windows and Mac computers that takes ⌘C or ⌘X; Copy in a menu stays on the computer.
 
 **Waking and sleeping:** opening a stopped computer starts it, which can use Orgo credit. The stream pauses when you leave the app, and after 30 minutes without input. The computer itself keeps running, unless you set it to sleep when idle on orgo.ai.
 
-**Fit Screen to Duo**, in the ⋯ menu, gives the desktop the shape of the phone's upper half. Anyone else on that computer, agents included, sees the new size.
+**Fit Screen to Duo**, in the ⋯ menu of Linux computers, gives the desktop the shape of the phone's upper half. Anyone else on that computer, agents included, sees the new size.
 
 ## How it works
 
@@ -97,6 +121,7 @@ flowchart LR
 
 - **The fold.** iOS reports where the crease is, and the layout splits there: nothing important sits on the bend.
 - **The screen.** `OrgoKit` speaks RFB, the VNC protocol, and decodes its Tight encoding straight into surfaces the phone can show.
+- **The program in front** decides what a shortcut means. The app asks the computer after a click or a shortcut, with a small fixed command sent through Orgo's API.
 - **The pointer** is drawn by the phone, so it follows your finger at once instead of waiting for the network.
 - **Dropped connections** are noticed within about 12 seconds, even when the network says nothing, and the app reconnects by itself. It does not restart a computer that someone turned off while you were using it.
 
@@ -115,7 +140,10 @@ An Orgo API key can control your computers, so the app is careful with it:
 
 ## Limits
 
-- Linux computers only. Windows and Mac computers are listed but can't be opened yet.
+- Phones on Orgo can't be opened.
+- No sideways scrolling on Mac computers: their screen sharing has no such message.
+- ⌘⌫ in files asks before deleting for good on Linux computers, which have no Trash.
+- Scrolling moves in steps on Linux and Windows computers. On a Mac it is smooth.
 - No sound.
 - One screen per computer.
 - Not on the App Store: you build and install it yourself.

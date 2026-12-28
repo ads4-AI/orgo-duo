@@ -13,7 +13,7 @@ struct ComputersView: View {
                 }
                 ForEach(model.computers) { computer in
                     Button { model.open(computer) } label: { row(computer) }
-                        .disabled(!computer.isSupported)
+                        .disabled(computer.system == nil)
                 }
             }
             .overlay {
@@ -37,12 +37,21 @@ struct ComputersView: View {
         }
     }
 
+    private func icon(_ system: OperatingSystem?) -> String {
+        switch system {
+        case .linux: "desktopcomputer"
+        case .windows: "pc"
+        case .mac: "macmini"
+        case nil: "iphone"
+        }
+    }
+
     private func row(_ computer: Computer) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: computer.os == "macos" ? "macbook" : "desktopcomputer").frame(width: 28)
+            Image(systemName: icon(computer.system)).frame(width: 28)
             VStack(alignment: .leading, spacing: 2) {
                 Text(computer.name)
-                Text(computer.isSupported ? computer.workspace : "Not supported yet: Linux only for now")
+                Text(computer.system == nil ? "Phones can't be opened here" : computer.workspace)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }

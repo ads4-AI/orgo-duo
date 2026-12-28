@@ -4,12 +4,7 @@ import SwiftUI
 struct Keyboard: UIViewRepresentable {
     let connection: Connection
 
-    func makeUIView(context: Context) -> KeyboardView {
-        let view = KeyboardView()
-        view.send = { [weak connection] in connection?.send($0) }
-        return view
-    }
-
+    func makeUIView(context: Context) -> KeyboardView { KeyboardView(connection: connection) }
     func updateUIView(_ view: KeyboardView, context: Context) {}
 
     static func dismantleUIView(_ view: KeyboardView, coordinator: ()) { view.letGo() }
@@ -18,16 +13,15 @@ struct Keyboard: UIViewRepresentable {
 /// A laptop keyboard. One view takes every touch, so fast typing with overlapping presses keeps its order, and a tap in
 /// the gap between two keys still counts for the nearest one.
 final class KeyboardView: UIView {
-    var send: ([KeyboardState.Stroke]) -> Void = { _ in }
-
-    private var state = KeyboardState()
+    private let connection: Connection
     private let rows = KeyboardLayout.rows.map { row in row.map { KeyCapView($0) } }
     private var active: [UITouch: KeyCapView] = [:]
     private var repeats: [String: Task<Void, Never>] = [:]
     private let haptic = UIImpactFeedbackGenerator(style: .light)
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
+    init(connection: Connection) {
+        self.connection = connection
+        super.init(frame: .zero)
         isMultipleTouchEnabled = true
         for key in rows.joined() {
             key.activate = { [weak self, unowned key] in
@@ -36,24 +30,35 @@ final class KeyboardView: UIView {
             }
             addSubview(key)
         }
-        refresh()
     }
 
     required init?(coder: NSCoder) { fatalError("Not used") }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let rowHeight = bounds.height / CGFloat(rows.count)
         let gap = min(5, bounds.width / 110)
-        for (index, row) in rows.enumerated() {
+        var y = 0.0
+        for (row, height) in zip(rows, rowHeights) {
             let unit = bounds.width / row.reduce(0) { $0 + $1.cap.width }
             var x = 0.0
             for key in row {
                 let width = unit * key.cap.width
-                key.frame = CGRect(x: x, y: CGFloat(index) * rowHeight, width: width, height: rowHeight).insetBy(dx: gap / 2, dy: gap / 2)
+                key.frame = CGRect(x: x, y: y, width: width, height: height).insetBy(dx: gap / 2, dy: gap / 2)
                 x += width
             }
+            y += height
         }
+    }
+
+    private var rowHeights: [Double] {
+        let unit = bounds.height / KeyboardLayout.heights.reduce(0, +)
+        return KeyboardLayout.heights.map { $0 * unit }
+    }
+
+    /// Runs again by itself whenever the keyboard's state changes, as when a click uses up a ⌘ that was tapped.
+    override func updateProperties() {
+        super.updateProperties()
+        for key in rows.joined() { key.show(connection.keyboard) }
     }
 
     // MARK: Touches
@@ -74,20 +79,24 @@ final class KeyboardView: UIView {
 
     private func key(at point: CGPoint) -> KeyCapView? {
         guard bounds.contains(point) else { return nil }
-        let row = rows[min(Int(point.y / (bounds.height / CGFloat(rows.count))), rows.count - 1)]
-        return row.min { abs($0.distance(toX: point.x)) < abs($1.distance(toX: point.x)) }
+        var bottom = 0.0
+        let index = rowHeights.firstIndex { height in
+            bottom += height
+            return point.y < bottom
+        }
+        return rows[index ?? rows.count - 1].min { abs($0.distance(toX: point.x)) < abs($1.distance(toX: point.x)) }
     }
 
     private func press(_ key: KeyCapView) {
         haptic.impactOccurred(intensity: 0.7)
-        send(state.press(key.cap))
+        connection.press(key.cap)
         key.isDown = true
-        refresh()
+        setNeedsUpdateProperties()
         guard key.cap.repeats else { return }
         repeats[key.cap.id] = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(420))
             while !Task.isCancelled, let self {
-                send(state.repeated(key.cap))
+                connection.repeatPress(key.cap)
                 try? await Task.sleep(for: .milliseconds(40))
             }
         }
@@ -95,9 +104,9 @@ final class KeyboardView: UIView {
 
     private func release(_ key: KeyCapView) {
         repeats.removeValue(forKey: key.cap.id)?.cancel()
-        send(state.release(key.cap))
+        connection.release(key.cap)
         key.isDown = false
-        refresh()
+        setNeedsUpdateProperties()
     }
 
     func letGo() {
@@ -105,16 +114,14 @@ final class KeyboardView: UIView {
         repeats.removeAll()
         active.values.forEach { $0.isDown = false }
         active.removeAll()
-        send(state.releaseAll())
-        refresh()
+        connection.releaseKeys()
+        setNeedsUpdateProperties()
     }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil { letGo() }
     }
-
-    private func refresh() { for key in rows.joined() { key.show(state) } }
 }
 
 final class KeyCapView: UIView {
@@ -148,7 +155,7 @@ final class KeyCapView: UIView {
     required init?(coder: NSCoder) { fatalError("Not used") }
 
     private static let spokenNames = [
-        "": "space", "⌃": "control", "⌥": "option", "⌘": "command", "←": "left arrow", "→": "right arrow", "↑": "up arrow", "↓": "down arrow",
+        "": "space", "fn": "function", "esc": "escape", "⌃": "control", "⌥": "option", "⌘": "command", "←": "left arrow", "→": "right arrow", "↑": "up arrow", "↓": "down arrow",
     ]
 
     override func accessibilityActivate() -> Bool {

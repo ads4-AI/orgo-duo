@@ -7,8 +7,6 @@ struct Trackpad: UIViewRepresentable {
     func makeUIView(context: Context) -> PointerSurface {
         let view = PointerSurface(connection: connection)
         view.backgroundColor = UIColor(white: 0.13, alpha: 1)
-        view.layer.cornerRadius = 14
-        view.layer.cornerCurve = .continuous
         view.isAccessibilityElement = true
         view.accessibilityLabel = "Trackpad"
         view.accessibilityTraits = .allowsDirectInteraction
@@ -18,147 +16,117 @@ struct Trackpad: UIViewRepresentable {
     func updateUIView(_ view: PointerSurface, context: Context) {}
 }
 
-/// Reads touches as a laptop trackpad does: slide to move, tap to click, two fingers to scroll or right-click. To drag,
-/// press and hold, or tap and then slide. The remote screen itself is one too, where a tap also moves the pointer there.
-class PointerSurface: UIView {
+/// Works the computer the way a MacBook's trackpad does. The remote screen itself is one too, where a tap or a press also
+/// moves the pointer there.
+class PointerSurface: TouchSurface {
     let connection: Connection
 
-    private var fingers: [UITouch] = []
-    private var mostFingers = 0
-    private var began = 0.0
-    private var lastMove = 0.0
-    private var travel = 0.0
-    private var isDragging = false
-    private var holdTimer: Task<Void, Never>?
     private var glide: Task<Void, Never>?
-    /// Recent two-finger movement, to tell how fast a flick was when the fingers lift.
-    private var recent: [(time: Double, step: CGPoint)] = []
-    private var lastTap = (time: -1.0, point: CGPoint.zero)
-    private let haptic = UIImpactFeedbackGenerator(style: .medium)
-
-    private static let tapTravel = 8.0
-    private static let tapTime = 0.28
-    private static let holdTime = Duration.milliseconds(380)
-    private static let flickWindow = 0.08
+    /// Since the first finger landed.
+    private var hasMoved = false
+    private var isScrolling = false
+    private var isPressed = false
+    /// The connection's count of click button presses when the first finger landed. Nil when one was down already.
+    private var presses: Int?
+    /// A click button was down at some time while these fingers were.
+    private var usesButton: Bool { presses != connection.buttonPresses }
+    private let click = UIImpactFeedbackGenerator(style: .rigid)
+    private let nudge = UIImpactFeedbackGenerator(style: .soft)
 
     init(connection: Connection) {
         self.connection = connection
         super.init(frame: .zero)
-        isMultipleTouchEnabled = true
     }
 
-    required init?(coder: NSCoder) { fatalError("Not used") }
+    /// Moves the pointer to where a finger is. A trackpad only knows movement, so there this does nothing.
+    func aim(at point: CGPoint) {}
 
-    /// Where on the remote screen a touch lands. Nil on a trackpad, which only knows movement.
-    func remotePoint(for point: CGPoint) -> CGPoint? { nil }
+    func pinch(_ factor: Double, around point: CGPoint) { connection.zoomApp(by: factor) }
 
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+    override func fingerLanded(isFirst: Bool) {
         glide?.cancel()
-        if fingers.isEmpty, let touch = touches.first {
-            mostFingers = 0
-            travel = 0
-            recent = []
-            began = touch.timestamp
-            lastMove = touch.timestamp
-            let point = touch.location(in: self)
-            if touches.count == 1 {
-                // A second touch right after a tap: a double-click if it lifts, a drag if it slides.
-                if touch.timestamp - lastTap.time < 0.25, hypot(point.x - lastTap.point.x, point.y - lastTap.point.y) < 40 {
-                    startDrag()
-                } else {
-                    waitForHold(at: point)
-                }
+        guard isFirst else { return }
+        options = connection.trackpad.touchOptions
+        (hasMoved, isScrolling) = (false, false)
+        presses = connection.holdsButton ? nil : connection.buttonPresses
+        click.prepare()
+    }
+
+    override func handle(_ event: TouchReader.Event) {
+        // With a click button, a finger here only moves the pointer. It may rest or tap on the way, or lift along with the
+        // thumb, and none of that is a click.
+        switch event {
+        case .tap where usesButton, .buttonDown(_, _, by: .hold) where usesButton, .buttonDown(_, _, by: .secondTap) where usesButton: return
+        case .buttonDown where connection.holdsButton, .secondaryPress where connection.holdsButton: return
+        default: break
+        }
+        switch event {
+        case .move(let dx, let dy, let seconds):
+            hasMoved = true
+            connection.movePointer(dx: dx, dy: dy, seconds: seconds)
+        case .tap(let fingers, let x, let y):
+            aim(at: CGPoint(x: x, y: y))
+            switch fingers {
+            case 1: connection.click(.left)
+            case 2: connection.click(.right)
+            default: connection.lookUp()
             }
-        }
-        fingers += touches
-        mostFingers = max(mostFingers, fingers.count)
-        if fingers.count > 1 { holdTimer?.cancel() }
-    }
-
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let first = touches.first else { return }
-        let seconds = max(first.timestamp - lastMove, 0.001)
-        lastMove = first.timestamp
-
-        var step = CGPoint.zero
-        for touch in touches {
-            let (now, before) = (touch.location(in: self), touch.previousLocation(in: self))
-            step.x += (now.x - before.x) / CGFloat(fingers.count)
-            step.y += (now.y - before.y) / CGFloat(fingers.count)
-        }
-        travel += hypot(step.x, step.y)
-        if travel > Self.tapTravel, !isDragging { holdTimer?.cancel() }
-
-        if fingers.count == 1, mostFingers == 1 || isDragging {
-            connection.movePointer(dx: step.x, dy: step.y, seconds: seconds)
-        } else if fingers.count == 2, !isDragging {
-            connection.scroll(dx: step.x, dy: step.y)
-            recent.removeAll { first.timestamp - $0.time > Self.flickWindow }
-            recent.append((first.timestamp, step))
-        }
-    }
-
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let touch = touches.first else { return }
-        fingers.removeAll { touches.contains($0) }
-        guard fingers.isEmpty else { return }
-        holdTimer?.cancel()
-
-        let point = touch.location(in: self)
-        let wasTap = travel <= Self.tapTravel && touch.timestamp - began < Self.tapTime
-        if isDragging {
-            isDragging = false
-            connection.release(.left)
-            if wasTap { lastTap = (touch.timestamp, point) }
-        } else if wasTap {
-            jump(to: point)
-            connection.click(mostFingers == 1 ? .left : .right)
-            haptic.impactOccurred(intensity: 0.6)
-            if mostFingers == 1 { lastTap = (touch.timestamp, point) }
-        } else if mostFingers == 2, touch.timestamp - lastMove < 0.05 {
-            startGlide()
-        }
-        if !wasTap, mostFingers == 2 { connection.endScroll() }
-    }
-
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        holdTimer?.cancel()
-        fingers.removeAll()
-        if isDragging { connection.release(.left) }
-        isDragging = false
-    }
-
-    private func jump(to point: CGPoint) {
-        if let remote = remotePoint(for: point) { connection.jumpPointer(toX: remote.x, y: remote.y) }
-    }
-
-    private func startDrag() {
-        isDragging = true
-        connection.press(.left)
-    }
-
-    private func waitForHold(at point: CGPoint) {
-        holdTimer?.cancel()
-        holdTimer = Task { [weak self] in
-            try? await Task.sleep(for: Self.holdTime)
-            guard !Task.isCancelled, let self, fingers.count == 1 else { return }
-            jump(to: point)
-            startDrag()
-            haptic.impactOccurred()
+            click.impactOccurred(intensity: 0.5)
+        case .buttonDown(let x, let y, let cause):
+            // The second click of a double-click must land where the first did, and a press after a slide where the pointer is.
+            if cause != .secondTap, !hasMoved { aim(at: CGPoint(x: x, y: y)) }
+            connection.press(.left)
+            isPressed = cause == .press
+            if cause != .secondTap { click.impactOccurred() }
+        case .buttonUp:
+            connection.release()
+            if isPressed { click.impactOccurred(intensity: 0.5) }
+            isPressed = false
+        case .secondaryPress(let x, let y):
+            aim(at: CGPoint(x: x, y: y))
+            connection.click(.right)
+            click.impactOccurred()
+        case .scroll(let dx, let dy):
+            if !isScrolling { aim(at: centre) }
+            isScrolling = true
+            connection.scroll(dx: dx, dy: dy)
+        case .scrollEnded(let vx, let vy, let flick):
+            if let flick, connection.turnPage(flick) {
+                nudge.impactOccurred()
+                connection.endScroll()
+            } else {
+                startGlide(CGPoint(x: vx, y: vy))
+            }
+        case .pinch(let factor, let x, let y): pinch(factor, around: CGPoint(x: x, y: y))
+        case .pinchEnded: connection.endZoom()
+        case .smartZoom(let x, let y):
+            aim(at: CGPoint(x: x, y: y))
+            connection.toggleMagnifier()
+        case .swipe(let direction):
+            connection.swipe(direction)
+            nudge.impactOccurred()
+        case .swipeMoved(let dx):
+            if connection.slide(dx: dx) { nudge.impactOccurred(intensity: 0.5) }
+        case .swipeEnded: connection.endSwipe()
+        case .gather:
+            connection.gather()
+            nudge.impactOccurred()
+        case .spread:
+            connection.spread()
+            nudge.impactOccurred()
         }
     }
 
     /// Lets a flicked scroll run on and slow down.
-    private func startGlide() {
-        var velocity = recent.reduce(CGPoint.zero) {
-            CGPoint(x: $0.x + $1.step.x / Self.flickWindow, y: $0.y + $1.step.y / Self.flickWindow)
-        }
+    private func startGlide(_ start: CGPoint) {
+        var velocity = start
         glide = Task { [weak self] in
             while !Task.isCancelled, let self, hypot(velocity.x, velocity.y) > 40 {
                 connection.scroll(dx: velocity.x / 60, dy: velocity.y / 60)
                 velocity = CGPoint(x: velocity.x * 0.95, y: velocity.y * 0.95)
                 try? await Task.sleep(for: .milliseconds(16))
             }
+            if !Task.isCancelled { self?.connection.endScroll() }
         }
     }
 }
